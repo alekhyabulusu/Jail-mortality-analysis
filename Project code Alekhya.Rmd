@@ -1,0 +1,274 @@
+```{r}
+library(tidyverse)
+
+deaths <- read_csv("C:/Users/urvee/OneDrive/Documents/Allstatesinsurvey/all_deaths.csv")
+jails <- read_csv("C:/Users/urvee/OneDrive/Documents/Allstatesinsurvey/all_jails.csv")
+
+deaths_clean <- deaths %>%
+  mutate(
+    # Convert age to numeric (handling anomalies in character type)
+    age_numeric = as.integer(age),
+    
+    # Extract year of death and birth year
+    death_year = as.integer(str_extract(date_of_death, "\\d{4}$")),
+    birth_year = as.integer(str_extract(dob, "\\d{4}$")),
+    
+    # Calculate age (prioritize existing age, use year difference if missing)
+    age_calculated = death_year - birth_year,
+    age_final = coalesce(age_numeric, age_calculated),
+    
+    # Retain original other conversions
+    race = case_when(
+      race == "B" ~ "Black",
+      race == "W" ~ "White",
+      race == "H" ~ "Hispanic",
+      race == "A" ~ "Asian",
+      is.na(race) ~ "Other/Unknown",
+      TRUE ~ "Other/Unknown"),
+    gender = case_when(
+      gender == "M" ~ "Male",
+      gender == "F" ~ "Female",
+      is.na(gender) ~ "Other/Unknown",
+      TRUE ~ "Other/Unknown"),
+    cause = case_when(
+      cause_short == "M" ~ "Medical",
+      cause_short == "S" ~ "Suicide",
+      cause_short == "DA" ~ "Drug/Alcohol",
+      is.na(cause_short) ~ "Other",
+      TRUE ~ "Other")) %>%
+  # Filter invalid ages (including those that couldn't be calculated)
+  filter(!is.na(age_final), age_final >= 0) %>%
+  # Remove intermediate calculation columns
+  select(-age_numeric, -age_calculated)
+```
+
+```{r}
+# Create age groups (10-year intervals)
+deaths_clean <- deaths_clean %>%
+  mutate(
+    age_group = cut(age_final,
+                    breaks = seq(0, 100, by = 10),
+                    labels = paste(seq(0, 90, by = 10), 
+                              seq(9, 99, by = 10), sep = "-"),
+                    include.lowest = TRUE,
+                    right = FALSE))
+colnames(deaths_clean)
+deaths_clean <- deaths_clean %>%
+  select(id, state, county, jail, year, race, gender, age_final, cause, age_group)
+head(deaths_clean, n=5)
+# Generate age distribution plot
+age_dist_plot <- ggplot(deaths_clean, aes(x = age_group)) +
+  geom_bar(fill = "#1f77b4", alpha = 0.8, width = 0.7) +
+  geom_text(stat = 'count', 
+            aes(label = after_stat(count)),  # Updated syntax
+            vjust = -0.5, size = 3, color = "darkblue") +
+  labs(title = "Jail Deaths Age Distribution",
+       x = "Age Group",
+       y = "Number of Deaths") +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    plot.title = element_text(size = 16, face = "bold"),
+    panel.grid.major.x = element_blank()) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1)))
+
+print(age_dist_plot)
+```
+
+
+```{r}
+# Prison deaths by race distribution
+race_plot <- ggplot(deaths_clean, aes(x = fct_infreq(race), fill = race)) +
+  geom_bar() +
+  labs(title = "Prison Deaths by Race Distribution", x = "Race", y = "Number of Deaths") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+print(race_plot)
+```
+
+```{r}
+# Gender proportion in prison deaths
+gender_plot <- ggplot(deaths_clean, aes(x = "", fill = gender)) +
+  geom_bar(width = 1) +
+  coord_polar("y") +
+  labs(title = "Gender Proportion in Prison Deaths", fill = "Gender") +
+  theme_void()
+print(gender_plot)
+```
+
+```{r}
+# Cause of death trend
+cause_plot <- deaths_clean %>%
+  count(year, cause) %>%
+  ggplot(aes(x = year, y = n, color = cause)) +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  labs(title = "Trend Analysis of Prison Death Causes", x = "Year", y = "Number of Deaths", color = "Cause Type")
+print(cause_plot)
+```
+
+```{r}
+ggplot(deaths_clean, aes(x = age_group)) +
+  geom_bar(fill = "steelblue") +
+  facet_wrap(~ cause) +
+  labs(
+    title = "Count of Deaths by Age Group based on causes",
+    x = "Age Group",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+
+```{r}
+# Prison deaths by state
+
+# lookup to map state abbreviations to full names
+state_lookup <- data.frame(
+  state = state.abb,
+  state_full = state.name,
+  stringsAsFactors = FALSE
+)
+
+# Filter for years 2008–2019
+deaths_filtered <- deaths_clean %>%
+  filter(year >= 2008, year <= 2019)
+
+# Group by state and count deaths, then join full names
+state_deaths <- deaths_filtered %>%
+  group_by(state) %>%
+  summarise(deaths = n()) %>%
+  left_join(state_lookup, by = "state") %>%
+  mutate(state_full = ifelse(is.na(state_full), state, state_full))  # Use original if full name not found
+
+# Plot (random order)
+ggplot(state_deaths, aes(x = state_full, y = deaths)) +
+  geom_col(fill = "cornflowerblue") +
+  geom_text(aes(label = deaths), vjust = -0.3, size = 3.2) +
+  labs(title = "Prison Deaths by State (2008–2019)",
+       x = "State",
+       y = "Number of Deaths") +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 90, hjust = 1),
+        plot.title = element_text(face = "bold")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1)))
+
+```
+
+```{r}
+# Jail Mortality by State
+
+# Compute total deaths and ADP per jail
+jails_with_totals <- jails %>%
+  mutate(
+    total_deaths = rowSums(across(starts_with("d20")), na.rm = TRUE),
+    total_adp = rowSums(across(starts_with("adp20")), na.rm = TRUE)
+  )
+
+# Group by state and sum over all jails in that state
+jail_mortality <- jails_with_totals %>%
+  group_by(state) %>%
+  summarise(
+    total_deaths = sum(total_deaths, na.rm = TRUE),
+    total_adp = sum(total_adp, na.rm = TRUE)
+  ) %>%
+  mutate(
+    mortality_rate = (total_deaths / total_adp) * 100000
+  ) %>%
+  arrange(mortality_rate)
+
+#plot
+ggplot(jail_mortality, aes(x = reorder(state, mortality_rate), y = mortality_rate)) +
+  geom_col(fill = "darkred") +
+  geom_text(
+    aes(label = round(mortality_rate, 1)),  
+    hjust = -0.1,                          
+    size = 3                              
+  ) +
+  coord_flip() +
+  labs(
+    title = "Jail Mortality Rate by State",
+    x = "State",
+    y = "Mortality Rate (per 100,000 ADP)"
+  ) +
+  theme_minimal() +
+  ylim(0, max(jail_mortality$mortality_rate) * 1.1)
+
+```
+
+
+
+
+```{r}
+library(dplyr)
+library(purrr)
+
+cause_levels <- unique(deaths_clean$cause)
+
+# Build a binary model for each cause vs rest
+models_by_cause <- map(cause_levels, function(cause_name) {
+  
+  df_bin <- deaths_clean %>%          # Create binary label 1 if cause matches, 0 otherwise
+    mutate(
+      is_cause = if_else(cause == cause_name, 1, 0),
+      race = as.factor(race)
+    )
+
+  model <- glm(is_cause ~ race, data = df_bin, family = binomial())
+  
+  return(list(cause = cause_name, model = model))
+})
+
+# Display summaries for each
+walk(models_by_cause, function(m) {
+  cat("\n---\nModel for:", m$cause, "\n")
+  print(summary(m$model))
+})
+```
+
+```{r}
+models_by_cause <- map(cause_levels, function(cause_name) {
+    
+     df_gen <- deaths_clean %>%          
+         mutate(
+             is_cause = if_else(cause == cause_name, 1, 0),
+             gender = as.factor(gender)
+         )
+     
+     model <- glm(is_cause ~ gender, data = df_gen, family = binomial())
+     
+     return(list(cause = cause_name, model = model))
+ })
+ 
+ # Display summaries for each
+ walk(models_by_cause, function(m) {
+     cat("\n---\nModel for:", m$cause, "\n")
+     print(summary(m$model))
+ })
+```
+
+
+
+```{r}
+models_by_cause <- map(cause_levels, function(cause_name) {
+    
+     df_age <- deaths_clean %>%          
+         mutate(
+             is_cause = if_else(cause == cause_name, 1, 0),
+             age_group = as.factor(age_group)
+         )
+     
+     model <- glm(is_cause ~ age_group, data = df_age, family = binomial())
+     
+     return(list(cause = cause_name, model = model))
+ })
+ 
+ # Display summaries for each
+ walk(models_by_cause, function(m) {
+     cat("\n---\nModel for:", m$cause, "\n")
+     print(summary(m$model))
+ })
+```
+
+
